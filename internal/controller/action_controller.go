@@ -882,6 +882,22 @@ func (r *ActionReconciler) runCutover(ctx context.Context, act *portagev1alpha1.
 			facts.Probes[w.Key()] = probe.Run(ctx, ep.Dest.Kube, ep.Dest.Exec, w)
 		}
 	}
+	// inv.Stateful() excludes ClassStateless by definition, so a Deployment's
+	// facts.Ready is never written above and reads back as false forever:
+	// WaitingReady then waits on a key that can never turn true. Stateless
+	// workloads have no lag/promote step, only a dest scale-up and a readiness
+	// read, mirrored here from runRestore's stateless handling.
+	for _, w := range inv.Workloads {
+		if w.Class != portagev1alpha1.ClassStateless || clusterobjects.Is(w) {
+			continue
+		}
+		switch act.Status.Phase {
+		case portagev1alpha1.ActionPhasePromoting, portagev1alpha1.ActionPhaseWaitingReady, portagev1alpha1.ActionPhaseSwitching:
+			_ = workloads.Scale(ctx, ep.Dest.Kube, w, 1)
+		}
+		ready, _ := workloads.Ready(ctx, ep.Dest.Kube, w)
+		facts.Ready[w.Key()] = ready
+	}
 	if act.Status.Phase == portagev1alpha1.ActionPhaseQuiescing {
 		frozen = true
 		for _, w := range inv.Stateful() {

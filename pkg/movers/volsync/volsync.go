@@ -396,6 +396,15 @@ func synced(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionR
 	if err != nil {
 		return false
 	}
+	// spec.paused (set when a live user pod already mounts the dest PVC, see
+	// EnsureReplication above) stops the mover but leaves status.lastSyncTime
+	// at whatever it was before the pause. Reporting that as synced lets
+	// Cutover promote data that stopped moving an unknown amount of time ago.
+	// Only the destination is ever paused by this code, so this never affects
+	// the source read.
+	if paused, found, _ := unstructured.NestedBool(obj.Object, "spec", "paused"); found && paused {
+		return false
+	}
 	if s, found, _ := unstructured.NestedString(obj.Object, "status", "lastSyncTime"); found && s != "" {
 		return true
 	}

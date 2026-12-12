@@ -19,6 +19,19 @@
 
 ### Fixed
 
+- Cutover now computes dest readiness for `ClassStateless` workloads
+  (scaling them up on dest during `Promoting`/`WaitingReady`/`Switching`,
+  then reading `workloads.Ready`). `runCutover` previously only iterated
+  `Inventory.Stateful()`, which excludes `ClassStateless` by definition, so
+  a Policy with a Deployment left that workload's readiness unset forever
+  and `WaitingReady` never advanced, no matter how long the Deployment had
+  already been `Available` on dest.
+- VolSync `LagZero`/`Probe` no longer report synced while the destination
+  `ReplicationDestination` is `spec.paused` (set when a live user pod
+  already mounts the dest PVC). A paused destination keeps whatever
+  `status.lastSyncTime` it had before the pause, so without this check a
+  Cutover could promote destination data that had stopped moving an
+  unknown amount of time earlier and still see `lag=0`.
 - Replicate prune treats a missing VolSync API as nothing to delete. A
   cluster without the ReplicationSource CRD used to log that 404 on every
   reconcile (`the server could not find the requested resource`).

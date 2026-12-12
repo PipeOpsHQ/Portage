@@ -115,6 +115,23 @@ Unfreezes source and POSTs `{ action: rollback }`.
 Traffic hook is an HTTP webhook (`Policy.spec.cutover.trafficHook`). PipeOps
 router/DNS is an out-of-tree implementation of `pkg/traffic.Hook`.
 
+`WaitingReady` covers every workload in the Policy, `ClassStateless`
+included: a Deployment is scaled up on dest during `Promoting` /
+`WaitingReady` / `Switching` and its readiness is read the same way Restore
+reads it. A Policy with only stateful workloads is not required.
+
+`lag=0` requires the destination's VolSync mover to be un-paused. Per the
+Replicate section above, the `ReplicationDestination` is paused while a
+Running user pod already mounts the dest PVC (the normal state after an
+earlier Restore test against that same tenant), and a paused mover's
+`status.lastSyncTime` stops advancing but does not clear. Cutover's own
+`lag=0` check treats a paused destination as not caught up, not as
+trivially synced, so it will not promote data that stopped moving at an
+unknown point before the pause. The documented happy path is cold Replicate
+into an empty dest PVC, then Cutover; re-running Cutover against a tenant
+whose destination already has a live pod from prior testing is expected to
+stall at `CatchingUp` until that pod is removed and a fresh sync completes.
+
 ## Next
 
 - [Configuration](configuration.md)

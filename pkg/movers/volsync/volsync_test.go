@@ -198,6 +198,76 @@ func TestReplicateWritesDestCROnDestClient(t *testing.T) {
 	}
 }
 
+// Cutover-drill bug 1 (docs/portage-cutover-drill-report.md): a destination
+// paused because a live user pod already mounts the PVC (EnsureReplication's
+// destUserMounted branch) keeps whatever status.lastSyncTime it had before
+// the pause. Reading that as "synced" let a real drill promote destination
+// data that had stopped moving hours earlier. LagZero must stay false while
+// paused, even with a populated lastSyncTime on both sides.
+func TestLagZeroFalseWhenDestinationPaused(t *testing.T) {
+	t.Parallel()
+	kinds := map[schema.GroupVersionResource]string{
+		srcGVR: "ReplicationSourceList",
+		dstGVR: "ReplicationDestinationList",
+	}
+	src := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), kinds)
+	dst := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), kinds)
+	m := Mover{Dynamic: src, DestDynamic: dst}
+	w := classify.Workload{Namespace: "ns", Name: "pg", PVCNames: []string{"data-pg"}}
+	if err := m.Replicate(context.Background(), w, movers.ClusterHandle{}, movers.ClusterHandle{}); err != nil {
+		t.Fatal(err)
+	}
+	setSync := func(c dynamic.Interface, gvr schema.GroupVersionResource, syncTime string) {
+		obj, err := c.Resource(gvr).Namespace("ns").Get(context.Background(), "portage-pg", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := unstructured.SetNestedField(obj.Object, syncTime, "status", "lastSyncTime"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Resource(gvr).Namespace("ns").Update(context.Background(), obj, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Both sides report lastSyncTime, as a genuinely caught-up pair would.
+	setSync(src, srcGVR, "2026-11-04T23:55:19Z")
+	setSync(dst, dstGVR, "2026-11-04T19:45:25Z") // stale, frozen hours earlier
+
+	ok, err := m.LagZero(context.Background(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("setup check failed: LagZero should be true with both lastSyncTime set and no pause")
+	}
+
+	// Pause the destination the way destUserMounted does, with the same
+	// stale lastSyncTime still sitting in status from before the pause.
+	obj, err := dst.Resource(dstGVR).Namespace("ns").Get(context.Background(), "portage-pg", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(obj.Object, true, "spec", "paused"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.Resource(dstGVR).Namespace("ns").Update(context.Background(), obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	setSync(dst, dstGVR, "2026-11-04T19:45:25Z")
+
+	ok, err = m.LagZero(context.Background(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("BUG REPRODUCED (cutover bug 1): LagZero=true while destination is paused")
+	}
+	pr, _ := m.Probe(context.Background(), w, movers.ClusterHandle{})
+	if pr.OK {
+		t.Fatalf("Probe must not report OK while destination is paused: %+v", pr)
+	}
+}
+
 func TestProbeRequiresLastSyncTimeOnBothSides(t *testing.T) {
 	t.Parallel()
 	kinds := map[schema.GroupVersionResource]string{
