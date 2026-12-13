@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"k8s.io/client-go/dynamic"
 
@@ -29,6 +30,16 @@ import (
 	"github.com/PipeOpsHQ/portage/pkg/objectstore"
 	"github.com/PipeOpsHQ/portage/pkg/transform"
 )
+
+// clusterObjectsCacheTTL re-forces a real Sync+Attest periodically, so dest-side drift the digest can't see isn't missed forever.
+const clusterObjectsCacheTTL = 2 * time.Minute
+
+type clusterObjectsCacheEntry struct {
+	digest string
+	ok     bool
+	msg    string
+	at     time.Time
+}
 
 // withClusterObjects appends the synthetic ObjectGraph workload when the
 // Policy opted into live object-graph backup/replicate/restore.
@@ -117,6 +128,19 @@ func (r *ActionReconciler) syncClusterObjectsLive(ctx context.Context, pol *port
 		return false, err.Error(), err
 	}
 	items = clusterobjects.Sanitize(items, r.transformOpt(pair))
+
+	cacheKey := pol.Namespace + "/" + pol.Name
+	digest, digestErr := clusterobjects.Digest(items)
+	now := r.now()
+	if digestErr == nil {
+		if cached, found := r.objectsCache.Load(cacheKey); found {
+			entry := cached.(clusterObjectsCacheEntry)
+			if entry.ok && entry.digest == digest && now.Sub(entry.at) < clusterObjectsCacheTTL {
+				return true, entry.msg, nil
+			}
+		}
+	}
+
 	dest, err := destDynamic(ep, r.Dynamic)
 	if err != nil {
 		return false, err.Error(), err
@@ -125,6 +149,9 @@ func (r *ActionReconciler) syncClusterObjectsLive(ctx context.Context, pol *port
 		return false, err.Error(), err
 	}
 	ok, msg := clusterobjects.Attest(ctx, dest, items)
+	if digestErr == nil {
+		r.objectsCache.Store(cacheKey, clusterObjectsCacheEntry{digest: digest, ok: ok, msg: msg, at: now})
+	}
 	return ok, msg, nil
 }
 

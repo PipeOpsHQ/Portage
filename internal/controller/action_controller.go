@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -79,6 +80,8 @@ type ActionReconciler struct {
 	// Resolve returns source and dest cluster clients. Nil ⇒ in-cluster for both.
 	Resolve func(context.Context, *portagev1alpha1.ClusterPair) (clusters.Pair, error)
 	Now     func() time.Time
+	// objectsCache: last clusterobjects.Digest per Policy, to skip an unchanged Sync+Attest.
+	objectsCache sync.Map
 }
 
 func (r *ActionReconciler) store() objectstore.Store {
@@ -881,6 +884,22 @@ func (r *ActionReconciler) runCutover(ctx context.Context, act *portagev1alpha1.
 		if ready && ep.Dest.Exec != nil {
 			facts.Probes[w.Key()] = probe.Run(ctx, ep.Dest.Kube, ep.Dest.Exec, w)
 		}
+	}
+	// inv.Stateful() excludes ClassStateless by definition, so a Deployment's
+	// facts.Ready is never written above and reads back as false forever:
+	// WaitingReady then waits on a key that can never turn true. Stateless
+	// workloads have no lag/promote step, only a dest scale-up and a readiness
+	// read, mirrored here from runRestore's stateless handling.
+	for _, w := range inv.Workloads {
+		if w.Class != portagev1alpha1.ClassStateless || clusterobjects.Is(w) {
+			continue
+		}
+		switch act.Status.Phase {
+		case portagev1alpha1.ActionPhasePromoting, portagev1alpha1.ActionPhaseWaitingReady, portagev1alpha1.ActionPhaseSwitching:
+			_ = workloads.Scale(ctx, ep.Dest.Kube, w, 1)
+		}
+		ready, _ := workloads.Ready(ctx, ep.Dest.Kube, w)
+		facts.Ready[w.Key()] = ready
 	}
 	if act.Status.Phase == portagev1alpha1.ActionPhaseQuiescing {
 		frozen = true
