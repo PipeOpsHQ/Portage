@@ -241,6 +241,89 @@ func TestPolicyInventoryIncludesObjectGraph(t *testing.T) {
 	}
 }
 
+func TestSyncClusterObjectsLiveSkipsUnchangedGraph(t *testing.T) {
+	t.Parallel()
+	r, _, dstDyn, pol, ep := newSyncClusterObjectsHarness(t)
+
+	ok, _, err := r.syncClusterObjectsLive(context.Background(), pol, nil, ep)
+	if err != nil || !ok {
+		t.Fatalf("first sync: ok=%v err=%v", ok, err)
+	}
+
+	var destCalls int
+	dstDyn.PrependReactor("*", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		destCalls++
+		return false, nil, nil
+	})
+
+	ok, _, err = r.syncClusterObjectsLive(context.Background(), pol, nil, ep)
+	if err != nil || !ok {
+		t.Fatalf("second sync: ok=%v err=%v", ok, err)
+	}
+	if destCalls != 0 {
+		t.Fatalf("expected cached skip to make zero dest calls, got %d", destCalls)
+	}
+}
+
+func TestSyncClusterObjectsLiveResyncsOnSourceChange(t *testing.T) {
+	t.Parallel()
+	r, _, dstDyn, pol, ep := newSyncClusterObjectsHarness(t)
+
+	ok, _, err := r.syncClusterObjectsLive(context.Background(), pol, nil, ep)
+	if err != nil || !ok {
+		t.Fatalf("first sync: ok=%v err=%v", ok, err)
+	}
+
+	// A fresh client stands in for a changed source; round-tripping the fake's own object through Get+Update breaks its type conversion.
+	newSrcKube, newSrcDyn := objectGraphClients(t, &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "ns"},
+		Data:       map[string]string{"k": "v2"},
+	})
+	ep.Source.Kube, ep.Source.Dynamic = newSrcKube, newSrcDyn
+
+	ok, _, err = r.syncClusterObjectsLive(context.Background(), pol, nil, ep)
+	if err != nil || !ok {
+		t.Fatalf("second sync: ok=%v err=%v", ok, err)
+	}
+	cmGVR := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	dcm, err := dstDyn.Resource(cmGVR).Namespace("ns").Get(context.Background(), "app", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, _ := unstructuredData(dcm.Object)
+	if data["k"] != "v2" {
+		t.Fatalf("expected dest to pick up changed source value, got %v", data)
+	}
+}
+
+func newSyncClusterObjectsHarness(t *testing.T) (r *ActionReconciler, srcDyn, dstDyn *dynfake.FakeDynamicClient, pol *portagev1alpha1.Policy, ep clusters.Pair) {
+	t.Helper()
+	scheme := newScheme(t)
+	srcKube, srcDyn := objectGraphClients(t, &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "ns"},
+		Data:       map[string]string{"k": "v1"},
+	})
+	dstKube, dstDyn := objectGraphClients(t)
+	pol = objectGraphPolicy()
+	c := ctrlfake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&portagev1alpha1.Action{}, &portagev1alpha1.Policy{}).
+		WithObjects(pol).Build()
+	r = &ActionReconciler{
+		Client:  c,
+		Scheme:  scheme,
+		Kube:    srcKube,
+		Dynamic: srcDyn,
+		Now:     func() time.Time { return time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC) },
+	}
+	ep = clusters.Pair{
+		Source: clusters.Endpoints{Name: "aws", Kube: srcKube, Dynamic: srcDyn},
+		Dest:   clusters.Endpoints{Name: "gcp", Kube: dstKube, Dynamic: dstDyn},
+	}
+	return r, srcDyn, dstDyn, pol, ep
+}
+
 func newObjectGraphHarness(t *testing.T, useful bool) (*ActionReconciler, *dynfake.FakeDynamicClient, types.NamespacedName, *objectstore.Memory) {
 	t.Helper()
 	scheme := newScheme(t)

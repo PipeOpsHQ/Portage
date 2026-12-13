@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -79,6 +80,8 @@ type ActionReconciler struct {
 	// Resolve returns source and dest cluster clients. Nil ⇒ in-cluster for both.
 	Resolve func(context.Context, *portagev1alpha1.ClusterPair) (clusters.Pair, error)
 	Now     func() time.Time
+	// objectsCache: last clusterobjects.Digest per Policy, to skip an unchanged Sync+Attest.
+	objectsCache sync.Map
 }
 
 func (r *ActionReconciler) store() objectstore.Store {

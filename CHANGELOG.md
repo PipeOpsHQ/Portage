@@ -19,6 +19,12 @@
 
 ### Fixed
 
+- Live `clusterObjects` sync now skips `Sync`+`Attest` (the per-object
+  Create/Update/Get calls) when the source object graph's content digest
+  matches the last successful pass, instead of redoing all ~340+ objects'
+  worth of API calls on every reconcile (every 5-15s during an active
+  Replicate/Cutover). A cached match is still re-verified every 2 minutes
+  so dest-side drift the digest can't see isn't missed forever.
 - Cutover now computes dest readiness for `ClassStateless` workloads
   (scaling them up on dest during `Promoting`/`WaitingReady`/`Switching`,
   then reading `workloads.Ready`). `runCutover` previously only iterated

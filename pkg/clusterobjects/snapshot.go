@@ -17,6 +17,8 @@ limitations under the License.
 package clusterobjects
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -44,6 +46,16 @@ func Marshal(items []Item) ([]byte, error) {
 		})
 	}
 	return json.Marshal(wire)
+}
+
+// Digest is a stable content hash of items, for change detection across reconciles.
+func Digest(items []Item) (string, error) {
+	raw, err := Marshal(items)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // Unmarshal loads a snapshot taken by Marshal.
